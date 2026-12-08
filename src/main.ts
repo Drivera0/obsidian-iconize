@@ -27,6 +27,7 @@ import BookmarkInternalPlugin from './internal-plugins/bookmark';
 import OutlineInternalPlugin from './internal-plugins/outline';
 import {
   getAllOpenedFiles,
+  getFileItemTitleEl,
   isHexadecimal,
   removeIconFromIconPack,
   saveIconToIconPack,
@@ -781,6 +782,74 @@ export default class IconizePlugin extends Plugin {
 
   onunload() {
     console.log('unloading obsidian-icon-folder');
+  }
+
+  /**
+   * Called by Obsidian when `data.json` was changed outside of this plugin, for
+   * example by Obsidian Sync or another sync service. Without this, the in-memory
+   * data stays stale and the next save writes the stale data back, which then
+   * gets synced to the other devices and wipes their icons.
+   */
+  async onExternalSettingsChange(): Promise<void> {
+    if (!this.data || !this.iconPackManager) {
+      // The plugin has not finished loading yet, so `onload` will read the
+      // latest data anyway.
+      return;
+    }
+
+    logger.info('Data changed externally, reloading icons');
+
+    const previousPaths = Object.keys(this.data);
+    await this.loadIconFolderData();
+    logger.toggleLogging(this.getSettings().debugMode);
+
+    // Makes sure that icons referenced by the new data are available.
+    await this.iconPackManager.loadUsedIcons([...this.getUsedIcons()]);
+
+    this.reapplyIcons(previousPaths);
+  }
+
+  /**
+   * Removes all icons rendered by this plugin in the file explorers and adds them
+   * again based on the current in-memory data.
+   * @param previousPaths Paths that had icons before the data changed, so that
+   * icons of removed paths are removed from the DOM as well.
+   */
+  private reapplyIcons(previousPaths: string[] = []): void {
+    IconCache.getInstance().clear();
+
+    const fileExplorers = this.app.workspace.getLeavesOfType('file-explorer');
+    for (const fileExplorer of fileExplorers) {
+      const view = fileExplorer.view as ExplorerView;
+      for (const fileItem of Object.values(view.fileItems ?? {})) {
+        const titleEl = getFileItemTitleEl(fileItem);
+        titleEl
+          ?.querySelectorAll('.iconize-icon')
+          .forEach((iconEl) => iconEl.remove());
+      }
+
+      // Lets `icon.addAll` render the icons of this file explorer again.
+      this.registeredFileExplorers.delete(view);
+    }
+
+    // Removes icons of paths that are no longer in the data and that are rendered
+    // outside of the file explorer (e.g. bookmarks).
+    for (const path of previousPaths) {
+      if (path !== 'settings' && path !== 'migrated' && !(path in this.data)) {
+        const nodes = document.querySelectorAll(
+          `[data-path="${CSS.escape(path)}"]`,
+        );
+        nodes.forEach((node) => dom.removeIconInNode(node as HTMLElement));
+      }
+    }
+
+    const data = Object.entries(this.data).filter(
+      ([path]) => path !== 'settings' && path !== 'migrated',
+    ) as [string, string | FolderIconObject][];
+
+    // No callback is passed, because the events of the callback are already
+    // registered and must not be registered twice.
+    icon.addAll(this, data, this.registeredFileExplorers);
   }
 
   renameFolder(newPath: string, oldPath: string): void {
