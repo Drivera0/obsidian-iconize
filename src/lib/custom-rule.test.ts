@@ -92,6 +92,43 @@ describe('isApplicable', () => {
   });
 });
 
+describe('isApplicable with the in-memory vault', () => {
+  let plugin: Plugin;
+  let stat: MockInstance;
+  let rule: CustomRule;
+
+  beforeEach(() => {
+    stat = vi.fn(() => ({ type: 'file' }));
+    plugin = {
+      app: {
+        vault: {
+          getAbstractFileByPath: (path: string): any =>
+            path === 'folder' ? { path, children: [] } : null,
+          adapter: { stat },
+        },
+      },
+    } as any;
+    rule = {
+      for: 'folders',
+      rule: 'folder',
+      icon: 'test',
+      order: 0,
+    };
+  });
+
+  it('should use the vault and not the disk when the path is known', async () => {
+    expect(await customRule.isApplicable(plugin, rule, 'folder')).toBe(true);
+    expect(stat).not.toHaveBeenCalled();
+  });
+
+  it('should fall back to the disk when the vault does not know the path', async () => {
+    expect(await customRule.isApplicable(plugin, rule, 'other-folder')).toBe(
+      false,
+    );
+    expect(stat).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('removeFromAllFiles', () => {
   let removeIconInNode: MockInstance;
   let plugin: any;
